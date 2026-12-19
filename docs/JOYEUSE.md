@@ -74,6 +74,16 @@ debug=0xc serial=3 keepsyms=1 -enable_kprintf_spam -noprogress rd=ufsroot0
 ufsroot=ios ufsrw=1 rootrw=1 sweettouch=0 cpus=6 ...
 ```
 
+## Observed on the phone
+
+- **2026-12-19, shim diagnostics (`shim-boot-joy-diag.img`, no payload):** ABL
+  accepted the image (`fastboot boot`), red console drawn at 0x9c000000.
+  UFS host `ver=0x210 cap=0x1587031f`, TEST UNIT READY / READ CAPACITY / READ
+  all rc 0, LUN0 last LBA 0x1cb97ff (4 KiB blocks), protective MBR + GPT with
+  32 entries at LBA 2. Partitions listed include `userdata` (lba 0x28cb00,
+  0x9179 MiB, fs "other" = f2fs), `esp` and **`ios` (lba 0xbb6200, 0x11035 MiB)**:
+  the kernel's GPT-name lookup (`ufsroot=ios`) has what it needs.
+
 ## Plan
 
 1. First boot: upstream kernel unchanged, ADT from `tools/mkadt.py --highmem`,

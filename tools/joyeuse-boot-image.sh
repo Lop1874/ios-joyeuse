@@ -1,0 +1,33 @@
+#!/bin/bash
+# Build a joyeuse (Redmi Note 9 Pro) boot image: ADT + payload + shim.
+#
+#   tools/joyeuse-boot-image.sh KERNEL NAME [EXTRA_BOOT_ARGS...]
+#
+# -> shim/out/shim-boot-NAME.img. Needs research/ipsw-x/d22ap.adt (see README)
+# and dtb/joyeuse/dtb (the DTB from the phone's boot.img).
+# sweettouch=0 is mandatory until a joyeuse touch driver exists: the sweet
+# driver drives TLMM GPIO 90 high, which is the fingerprint IRQ on joyeuse
+# (docs/JOYEUSE.md). The root lives in the "ios" partition (ufsroot=ios).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ $# -ge 2 ]] || { sed -n '2,9p' "$0"; exit 2; }
+kernel=$1 name=$2; shift 2
+[[ -f dtb/joyeuse/dtb ]] || { echo "missing dtb/joyeuse/dtb" >&2; exit 1; }
+
+args="debug=0xc serial=3 cpus=6 keepsyms=1 -enable_kprintf_spam -noprogress"
+args+=" rd=ufsroot0 ufsroot=ios ufsrw=1 rootrw=1"
+args+=" unentitled_ios_sim_launch=1 ignition_level=1 wdt_test=no_user_checkin wdt=-1"
+args+=" launchd_unsecure_cache=1 sweetfb_hz=30 sweettouch=0"
+for a in "$@"; do args+=" $a"; done
+case " $args " in *" sweettouch=0 "*) ;; *) echo "refusing: sweettouch=0 missing" >&2; exit 1;; esac
+
+mkdir -p shim/out
+python3 tools/mkadt.py "shim/out/joyeuse-$name.adt" --highmem
+python3 tools/mkpayload.py "$kernel" "shim/out/joyeuse-$name.adt" "shim/out/payload-$name.bin" --cmdline "$args"
+SWEET_DTB=../dtb/joyeuse/dtb shim/build.sh "../shim/out/payload-$name.bin"
+cp shim/out/shim-boot.img "shim/out/shim-boot-$name.img"
+python3 tools/unpack_bootv2.py "shim/out/shim-boot-$name.img" "shim/out/check-$name" >/dev/null
+cmp "shim/out/check-$name/ramdisk" "shim/out/payload-$name.bin"
+cmp "shim/out/check-$name/dtb" dtb/joyeuse/dtb
+echo "shim/out/shim-boot-$name.img"
+echo "boot-args: $args"
