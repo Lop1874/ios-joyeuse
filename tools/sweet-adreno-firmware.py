@@ -25,6 +25,8 @@ def main():
     parser.add_argument('--zap-metadata-sha256')
     parser.add_argument('--zap-code', type=Path)
     parser.add_argument('--zap-code-sha256')
+    parser.add_argument('--zap-reserved-base', type=lambda v: int(v, 0), default=0x97f15000,
+                        help='ZAP carve-out of the live DT (sweet 0x97f15000, joyeuse 0x93b15000)')
     args = parser.parse_args()
     firmware = args.gmu_firmware.read_bytes()
     digest = hashlib.sha256(firmware).hexdigest()
@@ -63,7 +65,9 @@ def main():
                            (name + '-crc32', 0, struct.pack('<I', zlib.crc32(blob)))])
     if args.zap_metadata:
         # Live sweet device DT reservation, not the differing mainline DT base.
-        node.props.extend([('zap-reserved-base', 0, struct.pack('<Q', 0x97f15000)),
+        if args.zap_reserved_base not in (0x97f15000, 0x93b15000):
+            parser.error('zap-reserved-base: the kernel accepts 0x97f15000 (sweet) or 0x93b15000 (joyeuse)')
+        node.props.extend([('zap-reserved-base', 0, struct.pack('<Q', args.zap_reserved_base)),
                            ('zap-reserved-size', 0, struct.pack('<I', 0x2000))])
     root.children.append(node)
     output = adt.serialize(root)

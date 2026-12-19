@@ -9,7 +9,7 @@
 # which is the fingerprint IRQ on joyeuse (docs/JOYEUSE.md). The joyeuse
 # FT8756 driver runs with joytouch=1 and needs its firmware in the ADT:
 # research/joyeuse/ft8756_huaxing_v0e.bin (tools/joyeuse-touch-fw.py), or
-# JOY_TOUCH_FW=FILE. JOY_CPUS=8 enables the two A76 cores (default 6).
+# JOY_TOUCH_FW=FILE. JOY_CPUS=6 leaves the two A76 cores off (default 8).
 # The root lives in the "ios" partition (ufsroot=ios).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -17,10 +17,14 @@ cd "$(dirname "$0")/.."
 kernel=$1 name=$2; shift 2
 [[ -f dtb/joyeuse/dtb ]] || { echo "missing dtb/joyeuse/dtb" >&2; exit 1; }
 
-args="debug=0xc serial=3 cpus=${JOY_CPUS:-6} keepsyms=1 -enable_kprintf_spam -noprogress"
+args="debug=0xc serial=3 cpus=${JOY_CPUS:-8} keepsyms=1 -enable_kprintf_spam -noprogress"
 args+=" rd=ufsroot0 ufsroot=ios ufsrw=1 rootrw=1"
 args+=" unentitled_ios_sim_launch=1 ignition_level=1 wdt_test=no_user_checkin wdt=-1"
 args+=" launchd_unsecure_cache=1 sweetfb_hz=30 sweetfb_noconsole=1 sweettouch=0"
+# Sweet panel code that does not fit joyeuse's FT8756 LCD (docs/JOYEUSE.md):
+# L18A is the touch IO rail here, the backlight is WLED (not DCS 0x51), and
+# TDDI touch stops while the panel sleeps.
+args+=" sweetpanelvci=0 sweetbacklight=0 sweetpanelsleep=0"
 for a in "$@"; do args+=" $a"; done
 case " $args " in *" sweettouch=0 "*) ;; *) echo "refusing: sweettouch=0 missing" >&2; exit 1;; esac
 case " $args " in *" sweettouch="[!0]*) echo "refusing: sweettouch must stay 0" >&2; exit 1;; esac
@@ -34,6 +38,21 @@ esac
 
 mkdir -p shim/out
 python3 tools/mkadt.py "shim/out/joyeuse-$name.adt" --highmem "${adtfw[@]}"
+# Adreno 618 firmware (sweetgpu=9) from the phone's /vendor/firmware, kept out
+# of git in research/joyeuse-firmware/gpu (SHA256SUMS made at the copy).
+case " $args " in
+*" sweetgpu="[1-9]*)
+	g=research/joyeuse-firmware/gpu
+	sum() { awk -v f="$1" '{n=$2; sub(/^\*/, "", n)} n==f {print $1}' "$g/SHA256SUMS"; }
+	rm -f "shim/out/joyeuse-$name.gpu.adt"
+	python3 tools/sweet-adreno-firmware.py "shim/out/joyeuse-$name.adt" "$g/a618_gmu.bin" \
+		"shim/out/joyeuse-$name.gpu.adt" --sha256 "$(sum a618_gmu.bin)" \
+		--sqe-firmware "$g/a630_sqe.fw" --sqe-sha256 "$(sum a630_sqe.fw)" \
+		--zap-metadata "$g/a615_zap.mdt" --zap-metadata-sha256 "$(sum a615_zap.mdt)" \
+		--zap-code "$g/a615_zap.b02" --zap-code-sha256 "$(sum a615_zap.b02)" \
+		--zap-reserved-base 0x93b15000
+	mv "shim/out/joyeuse-$name.gpu.adt" "shim/out/joyeuse-$name.adt";;
+esac
 python3 tools/mkpayload.py "$kernel" "shim/out/joyeuse-$name.adt" "shim/out/payload-$name.bin" --cmdline "$args"
 SWEET_DTB=../dtb/joyeuse/dtb shim/build.sh "../shim/out/payload-$name.bin"
 cp shim/out/shim-boot.img "shim/out/shim-boot-$name.img"

@@ -1,0 +1,25 @@
+--- a/bsd/dev/sweet_adreno_pas.c
++++ b/bsd/dev/sweet_adreno_pas.c
+@@ -77,7 +77,9 @@
+ {
+  if (!result) return EINVAL;
+  *result = (struct a618_pas_result){0};
+- if (!reserved || physical != 0x97f15000ull || !metadata || !metadata->cpu ||
++ /* The ZAP carve-out of the live DT: sweet gpu_region 0x97f15000, joyeuse
++  * (Redmi Note 9 Pro, SM7125) gpu_region 0x93b15000; both 0x2000 bytes. */
++ if (!reserved || (physical != 0x97f15000ull && physical != 0x93b15000ull) || !metadata || !metadata->cpu ||
+      metadata->bytes != 0x4000 || !metadata->uncached ||
+      !metadata->physical || (metadata->physical & 0x3fff) ||
+      metadata->physical >= (1ull << 36) || !mdt || !code ||
+--- a/bsd/dev/sweet_gpu.c
++++ b/bsd/dev/sweet_gpu.c
+@@ -600,8 +600,9 @@
+  const uint32_t *reserved_size = NULL;
+  unsigned length = 0;
+  if (!error && (SecureDTGetProperty(node, "zap-reserved-base", (const void **)&reserved_base,
+-     &length) != kSuccess || length != 8 || *reserved_base != 0x97f15000ull)) error = EINVAL;
++     &length) != kSuccess || length != 8 ||
++     (*reserved_base != 0x97f15000ull && *reserved_base != 0x93b15000ull))) error = EINVAL;
+  if (!error && (SecureDTGetProperty(node, "zap-reserved-size", (const void **)&reserved_size,
+      &length) != kSuccess || length != 4 || *reserved_size != 0x2000)) error = EINVAL;
+  printf("SWEET ADRENO: CP firmware properties errno=%d SQE=%u MDT=%u ZAP=%u\n",
