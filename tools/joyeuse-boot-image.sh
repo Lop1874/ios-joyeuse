@@ -9,14 +9,15 @@
 # which is the fingerprint IRQ on joyeuse (docs/JOYEUSE.md). The joyeuse
 # FT8756 driver runs with joytouch=1 and needs its firmware in the ADT:
 # research/joyeuse/ft8756_huaxing_v0e.bin (tools/joyeuse-touch-fw.py), or
-# JOY_TOUCH_FW=FILE. The root lives in the "ios" partition (ufsroot=ios).
+# JOY_TOUCH_FW=FILE. JOY_CPUS=8 enables the two A76 cores (default 6).
+# The root lives in the "ios" partition (ufsroot=ios).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[[ $# -ge 2 ]] || { sed -n '2,11p' "$0"; exit 2; }
+[[ $# -ge 2 ]] || { sed -n '2,12p' "$0"; exit 2; }
 kernel=$1 name=$2; shift 2
 [[ -f dtb/joyeuse/dtb ]] || { echo "missing dtb/joyeuse/dtb" >&2; exit 1; }
 
-args="debug=0xc serial=3 cpus=6 keepsyms=1 -enable_kprintf_spam -noprogress"
+args="debug=0xc serial=3 cpus=${JOY_CPUS:-6} keepsyms=1 -enable_kprintf_spam -noprogress"
 args+=" rd=ufsroot0 ufsroot=ios ufsrw=1 rootrw=1"
 args+=" unentitled_ios_sim_launch=1 ignition_level=1 wdt_test=no_user_checkin wdt=-1"
 args+=" launchd_unsecure_cache=1 sweetfb_hz=30 sweetfb_noconsole=1 sweettouch=0"
