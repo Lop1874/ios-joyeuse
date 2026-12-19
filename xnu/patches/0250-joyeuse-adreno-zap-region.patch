@@ -13,7 +13,7 @@
       metadata->physical >= (1ull << 36) || !mdt || !code ||
 --- a/bsd/dev/sweet_gpu.c
 +++ b/bsd/dev/sweet_gpu.c
-@@ -600,8 +600,9 @@
+@@ -600,7 +600,8 @@
   const uint32_t *reserved_size = NULL;
   unsigned length = 0;
   if (!error && (SecureDTGetProperty(node, "zap-reserved-base", (const void **)&reserved_base,
