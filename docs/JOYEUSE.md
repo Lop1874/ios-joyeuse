@@ -1,0 +1,84 @@
+# Port to joyeuse (Redmi Note 9 Pro global, SM7125 "atoll")
+
+Status: **bring-up preparation, not booted yet.** Everything below was read
+from a real joyeuse (PixelOS 16, Magisk root) on 2026-12-19; nothing in this
+file is a guess unless marked as one.
+
+## Hardware compared with sweet
+
+SM7125 (`atoll`) is a different Qualcomm platform than SM7150 (`sdmmagpie`),
+but every block the sweet kernel and shim touch sits at the same address.
+
+| Block | sweet | joyeuse (live FDT) | Same? |
+| --- | --- | --- | --- |
+| GICv3 | 0x17a00000 / 0x17a60000 | `interrupt-controller@17a00000` | yes |
+| CPUs | MPIDR 0x000..0x700, 6x A55 + 2x A76 | `cpu@0`..`cpu@700` | yes |
+| UFS host | 0x01d84000 | `ufshc@1d84000` | yes |
+| ABL framebuffer | 0x9c000000, 0x1700000, 1080x2400 | `cont_splash_region@9c000000`, 0x1700000 | yes |
+| DDR (upper bank) | 0x1_00000000 + 0xfcc00000 | 0x1_00000000 + 0x1_00000000 (6 GB device) | ADT value fits |
+| SPMI arbiter | core 0xc440000, obsrvr 0xe600000, cnfg 0xc40a000 | same | yes |
+| Power / vol-down | PM6150 PON | PM6150 `qcom,power-on@800` | yes |
+| Volume up | PM6150L GPIO2 | `gpio_keys` -> PM6150L GPIO2 | yes |
+| RPMh apps RSC / cmd-db | 0x18220000 / 0xc3f000c | same | yes |
+| GCC | 0x100000 | `qcom,atoll-gcc` @0x100000 | yes |
+| IMEM | 0x146aa000 | same | yes |
+| USB DWC3 | 0xa600000 | `ssusb@a600000` | yes |
+| GPU | Adreno 618 | Adreno 618 v1 | yes (unused) |
+| TLMM | tiled, NORTH at 0x3900000 | `qcom,atoll-pinctrl` @0x3400000 (0x989000), layout unverified | **differs** |
+| Panel | AMOLED | FT8756 (Huaxing) video-mode LCD | differs (copy path is the same) |
+| Touch | GT9896 / FocalTech over **I2C** (SE @0xa84000) | FocalTech FT8756 TDDI over **SPI** (`spi@a94000`), reset GPIO 8, irq GPIO 9 | **differs** |
+
+## Hazard: do not run the sweet touch driver
+
+`sweet_touch.c` drives TLMM GPIO 90 high as a "board power enable". On joyeuse
+GPIO 90 is the **fingerprint sensor interrupt** (`fpc,gpio_irq = <tlmm 90>`).
+It also assumes the sweet TLMM tile layout and the I2C serial engine.
+Every joyeuse boot must pass **`sweettouch=0`** until a joyeuse touch driver
+exists. (L11C, which the driver votes to 3.2 V, is the WLAN 3.3 V rail on
+joyeuse, so that part is harmless.)
+
+## Partition layout used
+
+The phone carried PixelOS + Windows on ARM. Windows was removed with the
+user's approval; its partition became `ios`:
+
+```
+17 super     8.0 GiB
+18 userdata 36.4 GiB   PixelOS (kept: root shell for log pulls, fallback)
+19 esp       286 MiB   left as is
+20 ios      68.1 GiB   iOS HFS+ root (boot-arg ufsroot=ios)
+```
+
+The original GPT is kept outside git (`backup/sda-gpt.bin`, sgdisk format).
+Because the kernel's persistent log ring sits at the end of the root partition,
+it is in `ios` too. Pull it from PixelOS:
+
+```sh
+SWEET_PART=ios SWEET_SU=1 tools/sweet-log-pull.sh logs/boot-NAME.txt
+```
+
+## Boot image
+
+The PixelOS `boot.img` header matches the sweet layout (v2, page 4096, kernel
+0x8000, ramdisk 0x1000000, tags 0x100, dtb 0x1f00000). Build the shim with the
+joyeuse DTB:
+
+```sh
+SWEET_DTB=../dtb/joyeuse/dtb shim/build.sh shim/out/payload-X.bin
+```
+
+First-boot arguments (sweet's plus the joyeuse ones):
+
+```
+debug=0xc serial=3 keepsyms=1 -enable_kprintf_spam -noprogress rd=ufsroot0
+ufsroot=ios ufsrw=1 rootrw=1 sweettouch=0 cpus=6 ...
+```
+
+## Plan
+
+1. First boot: upstream kernel unchanged, ADT from `tools/mkadt.py --highmem`,
+   iOS root image flashed to `ios`, `sweettouch=0`. Goal: home screen
+   without touch (buttons work).
+2. FocalTech FT8756 SPI driver (GENI SPI on SE @0xa94000, atoll TLMM offsets),
+   selected through the ADT or a boot-arg so sweet keeps its driver.
+3. All 8 cores, battery readout, USB networking as on sweet.
