@@ -84,6 +84,17 @@ ufsroot=ios ufsrw=1 rootrw=1 sweettouch=0 cpus=6 ...
   0x9179 MiB, fs "other" = f2fs), `esp` and **`ios` (lba 0xbb6200, 0x11035 MiB)**:
   the kernel's GPT-name lookup (`ufsroot=ios`) has what it needs.
 
+- **2026-12-19 MILESTONE: iOS 16.7.16 LOCK SCREEN ON JOYEUSE (boot `joy1`).**
+  Kernel = upstream sweet patch series unchanged (CI run 50523163203 on
+  macos-15, `kernel.development.sweet` sha256 14f5387b...), ADT from
+  `mkadt.py --highmem`, `tools/joyeuse-boot-image.sh ... joy1` (boot-args in
+  that script). Root: `mkiosroot.sh` + `sweet-root-tweaks.py`, 16 GiB image
+  (sha256 29788839...) written to `ios` with `adb exec-in su dd` from PixelOS
+  (fastboot flash hung at chunk 15/24 with a USB write timeout; ABL then
+  ignored commands until a long Power press). Photo: lock screen with
+  "Wednesday, December 31", clock 4:35 (no RTC yet), charging icon, camera
+  button, home indicator. Touch off (`sweettouch=0`).
+
 ## Plan
 
 1. First boot: upstream kernel unchanged, ADT from `tools/mkadt.py --highmem`,
