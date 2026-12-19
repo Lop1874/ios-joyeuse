@@ -117,11 +117,17 @@ ufsroot=ios ufsrw=1 rootrw=1 sweettouch=0 cpus=6 ...
   "Wednesday, December 31", clock 4:35 (no RTC yet), charging icon, camera
   button, home indicator. Touch off (`sweettouch=0`).
 
+- **2026-12-19 MILESTONE: touch works (boot `joy4`, `joytouch=1`).** FT8756
+  firmware download over GENI SPI and report polling work; swipes and taps
+  reach iOS. First attempt (`joy3`) stopped at the GCC halt check of the
+  HW-gated S-AHB branch 0x18010 (`0x8000000a`), fixed by skipping the check
+  when bit 1 is set. DFS level 0 of the S5 RCG is XO/1 (`0x1`). UI is slow
+  (software rendering on the CPU, `cpus=6`).
+
 ## Plan
 
 1. First boot: upstream kernel unchanged, ADT from `tools/mkadt.py --highmem`,
    iOS root image flashed to `ios`, `sweettouch=0`. Goal: home screen
    without touch (buttons work).
-2. FocalTech FT8756 SPI driver: written (patch 0082, `joytouch=1`), first
-   test pending.
+2. FocalTech FT8756 SPI driver: done (patch 0082, `joytouch=1`).
 3. All 8 cores, battery readout, USB networking as on sweet.
