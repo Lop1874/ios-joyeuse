@@ -17,7 +17,7 @@ kernel=$1 name=$2; shift 2
 args="debug=0xc serial=3 cpus=6 keepsyms=1 -enable_kprintf_spam -noprogress"
 args+=" rd=ufsroot0 ufsroot=ios ufsrw=1 rootrw=1"
 args+=" unentitled_ios_sim_launch=1 ignition_level=1 wdt_test=no_user_checkin wdt=-1"
-args+=" launchd_unsecure_cache=1 sweetfb_hz=30 sweettouch=0"
+args+=" launchd_unsecure_cache=1 sweetfb_hz=30 sweetfb_noconsole=1 sweettouch=0"
 for a in "$@"; do args+=" $a"; done
 case " $args " in *" sweettouch=0 "*) ;; *) echo "refusing: sweettouch=0 missing" >&2; exit 1;; esac
 
