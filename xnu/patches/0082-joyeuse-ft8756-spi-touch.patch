@@ -28,7 +28,7 @@
  
 --- /dev/null
 +++ b/bsd/dev/joyeuse_touch.c
-@@ -0,0 +1,824 @@
+@@ -0,0 +1,830 @@
 +/*
 + * JOYEUSE (Redmi Note 9 Pro, SM7125 atoll): FocalTech FT8756 TDDI touch over
 + * GENI SPI (qupv3 wrapper1 SE5 = DT spi@a94000, pins gpio53-56 function qup15),
@@ -266,6 +266,11 @@
 +	}
 +	const uint32_t branches[] = {0x18004, 0x18008, 0x1800c, 0x18010, 0x18604};
 +	for (unsigned i = 0; i < sizeof(branches) / sizeof(branches[0]); ++i) {
++		/* clk_branch_check_halt: no halt check while hardware gating (bit 1)
++		 * is on; the S-AHB branch 0x18010 runs that way and reads halted. */
++		if (jt_rd(jt.gcc, branches[i]) & 2u) {
++			continue;
++		}
 +		if (!jt_wait_clear(jt.gcc, branches[i], 1u << 31)) {
 +			printf("JOY TOUCH: GCC branch %#x halted (%#x)\n", branches[i],
 +			    jt_rd(jt.gcc, branches[i]));
@@ -715,7 +720,8 @@
 +	}
 +	unsigned n = d[1] & 0x0fu;
 +	if (n == 0x0f) {
-+		return EIO;     /* incell "need recovery" pattern */
++		jt_report(0, x, y);     /* all fingers released */
++		return 0;
 +	}
 +	if (n > JT_MAX) {
 +		return EIO;
