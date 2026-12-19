@@ -74,7 +74,7 @@ def node(name, props=(), children=()):
     return n
 
 
-def build(seed=None, qemu=False, highmem=False):
+def build(seed=None, qemu=False, highmem=False, touch_fw=None):
     """qemu=True: same tree, but with QEMU virt's GIC addresses and CNTFRQ (tools/qemu-sweet.py)."""
     phys_base, mem_size = (HIGH_PHYS_BASE, HIGH_MEM_SIZE) if highmem else (PHYS_BASE, MEM_SIZE)
     gicd, gicr, timebase = (QEMU_GICD, QEMU_GICR, QEMU_TIMEBASE) if qemu else (GICD, GICR, TIMEBASE)
@@ -225,6 +225,18 @@ def build(seed=None, qemu=False, highmem=False):
         ('opposed-power-vol-buttons', u32(1)),
     ])
 
+    # joyeuse (Redmi Note 9 Pro): FT8756 touch firmware for bsd/dev/joyeuse_touch.c
+    # (tools/joyeuse-touch-fw.py). The IC has no flash; the kernel downloads this.
+    touch = []
+    if touch_fw:
+        fw = open(touch_fw, 'rb').read()
+        touch = [node('joyeuse-touch', [
+            ph(),
+            ('compatible', cstr('focaltech,ft8756')),
+            ('firmware', fw),
+            ('firmware-size', u32(len(fw))),
+        ])]
+
     product_props = d22ap_product()
     # Match the8-bit BGRA framebuffer/GLES path, as HackiOS dt_identity does.
     # P3 makes CoreAnimation request unsupported b3a8/w30r render targets.
@@ -245,11 +257,12 @@ def build(seed=None, qemu=False, highmem=False):
         ('manufacturer', cstr('Apple Inc.')),
         ('#address-cells', u32(2)),
         ('#size-cells', u32(2)),
-    ], [chosen, defaults, cpus, arm_io, fbcon, buttons] + product + ([] if qemu else [ufs]))
+    ], [chosen, defaults, cpus, arm_io, fbcon, buttons] + product + ([] if qemu else [ufs]) + touch)
 
 
 if __name__ == '__main__':
-    root = build(qemu='--qemu' in sys.argv, highmem='--highmem' in sys.argv)
+    fw = sys.argv[sys.argv.index('--touch-fw') + 1] if '--touch-fw' in sys.argv else None
+    root = build(qemu='--qemu' in sys.argv, highmem='--highmem' in sys.argv, touch_fw=fw)
     blob = adt.serialize(root)
     open(sys.argv[1], 'wb').write(blob)
     if '--dump' in sys.argv:

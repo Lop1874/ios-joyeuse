@@ -5,12 +5,14 @@
 #
 # -> shim/out/shim-boot-NAME.img. Needs research/ipsw-x/d22ap.adt (see README)
 # and dtb/joyeuse/dtb (the DTB from the phone's boot.img).
-# sweettouch=0 is mandatory until a joyeuse touch driver exists: the sweet
-# driver drives TLMM GPIO 90 high, which is the fingerprint IRQ on joyeuse
-# (docs/JOYEUSE.md). The root lives in the "ios" partition (ufsroot=ios).
+# sweettouch=0 is mandatory: the sweet touch driver drives TLMM GPIO 90 high,
+# which is the fingerprint IRQ on joyeuse (docs/JOYEUSE.md). The joyeuse
+# FT8756 driver runs with joytouch=1 and needs its firmware in the ADT:
+# research/joyeuse/ft8756_huaxing_v0e.bin (tools/joyeuse-touch-fw.py), or
+# JOY_TOUCH_FW=FILE. The root lives in the "ios" partition (ufsroot=ios).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[[ $# -ge 2 ]] || { sed -n '2,9p' "$0"; exit 2; }
+[[ $# -ge 2 ]] || { sed -n '2,11p' "$0"; exit 2; }
 kernel=$1 name=$2; shift 2
 [[ -f dtb/joyeuse/dtb ]] || { echo "missing dtb/joyeuse/dtb" >&2; exit 1; }
 
@@ -20,9 +22,17 @@ args+=" unentitled_ios_sim_launch=1 ignition_level=1 wdt_test=no_user_checkin wd
 args+=" launchd_unsecure_cache=1 sweetfb_hz=30 sweetfb_noconsole=1 sweettouch=0"
 for a in "$@"; do args+=" $a"; done
 case " $args " in *" sweettouch=0 "*) ;; *) echo "refusing: sweettouch=0 missing" >&2; exit 1;; esac
+case " $args " in *" sweettouch="[!0]*) echo "refusing: sweettouch must stay 0" >&2; exit 1;; esac
+fw=${JOY_TOUCH_FW:-research/joyeuse/ft8756_huaxing_v0e.bin}
+adtfw=()
+case " $args " in
+*" joytouch=1 "*)
+	[[ -f $fw ]] || { echo "joytouch=1 needs $fw (tools/joyeuse-touch-fw.py)" >&2; exit 1; }
+	adtfw=(--touch-fw "$fw");;
+esac
 
 mkdir -p shim/out
-python3 tools/mkadt.py "shim/out/joyeuse-$name.adt" --highmem
+python3 tools/mkadt.py "shim/out/joyeuse-$name.adt" --highmem "${adtfw[@]}"
 python3 tools/mkpayload.py "$kernel" "shim/out/joyeuse-$name.adt" "shim/out/payload-$name.bin" --cmdline "$args"
 SWEET_DTB=../dtb/joyeuse/dtb shim/build.sh "../shim/out/payload-$name.bin"
 cp shim/out/shim-boot.img "shim/out/shim-boot-$name.img"
