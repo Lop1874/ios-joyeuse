@@ -33,9 +33,31 @@ but every block the sweet kernel and shim touch sits at the same address.
 `sweet_touch.c` drives TLMM GPIO 90 high as a "board power enable". On joyeuse
 GPIO 90 is the **fingerprint sensor interrupt** (`fpc,gpio_irq = <tlmm 90>`).
 It also assumes the sweet TLMM tile layout and the I2C serial engine.
-Every joyeuse boot must pass **`sweettouch=0`** until a joyeuse touch driver
-exists. (L11C, which the driver votes to 3.2 V, is the WLAN 3.3 V rail on
+Every joyeuse boot must pass **`sweettouch=0`**, also with the joyeuse touch
+driver below (`tools/joyeuse-boot-image.sh` refuses anything else). (L11C, which the driver votes to 3.2 V, is the WLAN 3.3 V rail on
 joyeuse, so that part is harmless.)
+
+## Touch: FT8756 over SPI (`joytouch=1`)
+
+`bsd/dev/joyeuse_touch.c` (patch 0082) drives the FocalTech FT8756 TDDI:
+
+- Bus: GENI SE wrapper1 SE5 at 0xa94000 in SPI mode 0, polled FIFO, clock
+  from XO (19.2 MHz / 4, below the DT's 8 MHz). GCC vote 0x52008 bits 18-21
+  and 27, RCG 0x18608 (Linux `gcc-atoll.c`). Pins GPIO 53-56, TLMM WEST tile
+  (0x3500000), function 2 = qup15, 6 mA, no pull.
+- Reset GPIO 8 and interrupt GPIO 9 on the NORTH tile (0x3900000). The
+  driver polls the report every 10 ms instead of using the interrupt.
+- The IC has **no flash**. After each reset the host writes the firmware into
+  its PRAM (0x0) and DRAM (0xd00000), checks both with the IC's ECC command
+  and starts it (Linux `ft8756_spi/focaltech_flash.c`, boot ID 0x87 0x56).
+  The firmware is not in git: convert
+  `drivers/input/touchscreen/ft8756_spi/include/firmware/fw_huaxing_v0e.i`
+  from the phone's kernel source (LineageOS `android_kernel_xiaomi_sm6250`)
+  with `tools/joyeuse-touch-fw.py fw_huaxing_v0e.i research/joyeuse/ft8756_huaxing_v0e.bin`
+  (180224 bytes, PRAM 63640, DRAM 4666). `joyeuse-boot-image.sh ... joytouch=1`
+  passes it to `mkadt.py --touch-fw`, which puts it into ADT `/joyeuse-touch`.
+- Starts after `sweettouchdelay` seconds (default 30). All log lines start
+  with `JOY TOUCH:`.
 
 ## Partition layout used
 
@@ -100,6 +122,6 @@ ufsroot=ios ufsrw=1 rootrw=1 sweettouch=0 cpus=6 ...
 1. First boot: upstream kernel unchanged, ADT from `tools/mkadt.py --highmem`,
    iOS root image flashed to `ios`, `sweettouch=0`. Goal: home screen
    without touch (buttons work).
-2. FocalTech FT8756 SPI driver (GENI SPI on SE @0xa94000, atoll TLMM offsets),
-   selected through the ADT or a boot-arg so sweet keeps its driver.
+2. FocalTech FT8756 SPI driver: written (patch 0082, `joytouch=1`), first
+   test pending.
 3. All 8 cores, battery readout, USB networking as on sweet.
