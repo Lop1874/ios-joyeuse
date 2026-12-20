@@ -1,0 +1,275 @@
+diff --git a/bsd/dev/sweet_spmi.c b/bsd/dev/sweet_spmi.c
+index d84c85d..9f9032d 100644
+--- a/bsd/dev/sweet_spmi.c
++++ b/bsd/dev/sweet_spmi.c
+@@ -213,6 +213,195 @@ sweet_spmi_write(unsigned sid, unsigned addr, uint8_t val)
+ 	return result;
+ }
+ 
++/*
++ * 0252 (joyeuse): the LCD backlight = PM6150L (SID 5) WLED5 (live DT qcom,wled@d800: ctrl 0xd800,
++ * sink 0xd900, compatible qcom,pm6150l-spmi-wled; Android max_brightness 4095 = 12 bit). Register
++ * layout from Linux v6.6 drivers/video/backlight/qcom-wled.c (pm6150l-wled = version 5):
++ * ctrl MOD_EN 0x46 bit 7; sink MOD_A_EN 0x50 / MOD_B_EN 0x60 bit 7, BRIGHTNESS_WIDTH_SEL 0x52 / 0x62
++ * (1 = 15 bit), BRIGHTNESS LSB/MSB 0x53-0x54 / 0x63-0x64, MOD_SYNC 0x65 (bits 1:0 cleared, then the
++ * module's bit set: A = bit 0, B = bit 1). Off = ctrl MOD_EN bit 7 cleared, as wled_update_status().
++ * Reads only SID 5 peripherals 0xd8/0xd9; writes only those registers. The APID must be owned by EE 0.
++ */
++static int
++sp_sid5_read(unsigned addr, uint8_t *out)
++{
++	uint16_t apid = sp_find_apid((5u << 8) | (addr >> 8));
++	if (apid == SP_NO_APID || sp_poisoned[apid]) {
++		return ENXIO;
++	}
++	unsigned off = 0x80u * apid;
++	__asm__ volatile("dmb oshst" ::: "memory");
++	*(volatile uint32_t *)(sp_obs + off) = (1u << 27) | ((addr & 0xffu) << 4);
++	__asm__ volatile("dsb osh" ::: "memory");
++	for (unsigned i = 0; i < 1000; ++i) {
++		uint32_t status = sp_rd(sp_obs, off + 0x08u);
++		if (status & 1u) {
++			if (status & 0x0eu) {
++				return EIO;
++			}
++			*out = (uint8_t)sp_rd(sp_obs, off + 0x18u);
++			return 0;
++		}
++		delay(1);
++	}
++	sp_poisoned[apid] = true;
++	printf("SWEET WLED: SPMI read timeout sid 5 %#x APID=%u disabled\n", addr, apid);
++	return ETIMEDOUT;
++}
++
++static int
++sp_sid5_write(unsigned addr, uint8_t val)
++{
++	uint16_t apid = sp_find_apid((5u << 8) | (addr >> 8));
++	if (apid == SP_NO_APID || sp_poisoned[apid]) {
++		return ENXIO;
++	}
++	unsigned owner = sp_rd(sp_cfg, 0x700u + 4u * apid) & 7u;
++	if (owner != 0) {
++		printf("SWEET WLED: APID %u (%#x) owned by EE %u, not 0: no write\n", apid, addr >> 8, owner);
++		return EPERM;
++	}
++	if (sp_chnl_apid != apid) {
++		vm_offset_t m = ml_io_map(SP_CHNL_PA + 0x10000u * apid, 0x1000);
++		if (!m) {
++			return ENOMEM;
++		}
++		sp_chnl = m;
++		sp_chnl_apid = apid;
++	}
++	int result = ETIMEDOUT;
++	for (unsigned attempt = 0; attempt < 3; attempt++) {
++		__asm__ volatile("dmb oshst" ::: "memory");
++		*(volatile uint32_t *)(sp_chnl + 0x10u) = val; /* WDATA0 */
++		__asm__ volatile("dmb oshst" ::: "memory");
++		*(volatile uint32_t *)(sp_chnl + 0x00u) = ((addr & 0xffu) << 4); /* EXT_WRITEL, BC=0 */
++		__asm__ volatile("dsb osh" ::: "memory");
++		uint32_t status = 0;
++		unsigned i;
++		for (i = 0; i < 1000; ++i) {
++			status = sp_rd(sp_chnl, 0x08u);
++			if (status & 1u) {
++				break;
++			}
++			delay(1);
++		}
++		if (i == 1000) {
++			sp_poisoned[apid] = true;
++			printf("SWEET WLED: SPMI write timeout %#x APID=%u disabled\n", addr, apid);
++			return ETIMEDOUT;
++		}
++		if (!(status & 0x0eu)) {
++			return 0;
++		}
++		result = EIO;
++		if (!(status & 0x0au) || attempt == 2) {
++			printf("SWEET WLED: SPMI write %#x status %#x\n", addr, status);
++			break;
++		}
++		delay(150);
++	}
++	return result;
++}
++
++static int sp_wled_mod = -1;      /* 0 = module A, 1 = module B, -1 = not probed, -2 = unusable */
++static unsigned sp_wled_max = 4095;
++static bool sp_wled_on = true;    /* ABL leaves the module enabled */
++
++/* Probe once: returns the full-scale level (4095 or 32767), or 0 if the WLED cannot be used. */
++int sweet_spmi_wled_probe(void);
++int
++sweet_spmi_wled_probe(void)
++{
++	if (sweet_spmi_init() != 0) {     /* the framebuffer may start before the battery driver */
++		return 0;
++	}
++	IOLockLock(sp_lock);
++	if (sp_wled_mod == -1) {
++		uint8_t ctype = 0, csub = 0, stype = 0, ssub = 0, ctl_en = 0, a_en = 0, b_en = 0, a_w = 0, b_w = 0;
++		uint8_t lsb = 0, msb = 0;
++		int e = sp_sid5_read(0xd804, &ctype);
++		if (!e) e = sp_sid5_read(0xd805, &csub);
++		if (!e) e = sp_sid5_read(0xd846, &ctl_en);
++		if (!e) e = sp_sid5_read(0xd904, &stype);
++		if (!e) e = sp_sid5_read(0xd905, &ssub);
++		if (!e) e = sp_sid5_read(0xd950, &a_en);
++		if (!e) e = sp_sid5_read(0xd960, &b_en);
++		if (!e) e = sp_sid5_read(0xd952, &a_w);
++		if (!e) e = sp_sid5_read(0xd962, &b_w);
++		sp_wled_mod = -2;
++		if (!e && (ctl_en & 0x80u)) {
++			if (a_en & 0x80u) {
++				sp_wled_mod = 0;
++			} else if (b_en & 0x80u) {
++				sp_wled_mod = 1;
++			}
++		}
++		if (sp_wled_mod >= 0) {
++			const unsigned lsb_reg = sp_wled_mod ? 0xd963u : 0xd953u;
++			(void)sp_sid5_read(lsb_reg, &lsb);
++			(void)sp_sid5_read(lsb_reg + 1, &msb);
++			sp_wled_max = ((sp_wled_mod ? b_w : a_w) & 1u) ? 32767u : 4095u;
++		}
++		printf("SWEET WLED: probe e=%d ctrl type %#x/%#x en %#x, sink type %#x/%#x, mod A en %#x width %#x, "
++		    "mod B en %#x width %#x -> module %d, level now %u of %u\n", e, ctype, csub, ctl_en, stype, ssub,
++		    a_en, a_w, b_en, b_w, sp_wled_mod, (unsigned)lsb | ((unsigned)msb << 8), sp_wled_max);
++	}
++	const int result = sp_wled_mod >= 0 ? (int)sp_wled_max : 0;
++	IOLockUnlock(sp_lock);
++	return result;
++}
++
++/* ctrl MOD_EN bit 7, read-modify-write */
++static int
++sp_wled_enable(bool on)
++{
++	uint8_t v = 0;
++	int e = sp_sid5_read(0xd846, &v);
++	if (!e) {
++		e = sp_sid5_write(0xd846, on ? (uint8_t)(v | 0x80u) : (uint8_t)(v & ~0x80u));
++	}
++	if (!e) {
++		sp_wled_on = on;
++	}
++	return e;
++}
++
++/* Set the brightness, 0..full scale; 0 switches the module off, anything else on again. */
++int sweet_spmi_wled_set(unsigned level);
++int
++sweet_spmi_wled_set(unsigned level)
++{
++	if (!sp_ready) {
++		return ENXIO;
++	}
++	IOLockLock(sp_lock);
++	if (sp_wled_mod < 0) {
++		IOLockUnlock(sp_lock);
++		return ENODEV;
++	}
++	int e = 0;
++	if (level == 0) {
++		if (sp_wled_on) {
++			e = sp_wled_enable(false);
++		}
++		IOLockUnlock(sp_lock);
++		return e;
++	}
++	if (level > sp_wled_max) {
++		level = sp_wled_max;
++	}
++	const unsigned lsb_reg = sp_wled_mod ? 0xd963u : 0xd953u;
++	e = sp_sid5_write(lsb_reg, (uint8_t)(level & 0xffu));
++	if (!e) e = sp_sid5_write(lsb_reg + 1, (uint8_t)(level >> 8));
++	uint8_t sync = 0;
++	if (!e) e = sp_sid5_read(0xd965, &sync);
++	if (!e) e = sp_sid5_write(0xd965, (uint8_t)(sync & ~0x03u));
++	if (!e) e = sp_sid5_write(0xd965, (uint8_t)((sync & ~0x03u) | (sp_wled_mod ? 0x02u : 0x01u)));
++	if (!e && !sp_wled_on) e = sp_wled_enable(true);
++	IOLockUnlock(sp_lock);
++	return e;
++}
++
+ /*
+  * 0229: the panel reset = PM6150L (SID 4) GPIO 9 (Xiaomi sweet DT: qcom,platform-reset-gpio =
+  * <&pm6150l_gpios 9 0>; pm6150l_gpios = pinctrl@c000, GPIOn at 0xc000 + (n - 1) * 0x100). Only
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 746588a..b4d2d60 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -249,6 +249,7 @@ class AppleARMBacklight : public IOService {
+ 	IOLock        *fDsiLock;                   /* 0200: one DSI command at a time */
+ 	bool           fPanelWant, fPanelAsleep;   /* 0200: requested / current panel sleep */
+ 	bool           fBlankWant, fBlanked;       /* 0242: requested / current brightness-0 blank */
++	uint32_t       fWledMax;                   /* 0252: joyeuse LCD WLED full scale, 0 = DCS 0x51 */
+ public:
+ 	bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
+ 	IOReturn setProperties(OSObject *properties) APPLE_KEXT_OVERRIDE;
+@@ -276,6 +277,8 @@ static volatile bool sweet_panel_failed;
+ /* 0226: VCI (L18A) off while the panel sleeps: sweetpanelvci=0 keeps it on (0225 behaviour) */
+ extern "C" int sweet_rpmh_panel_vci(bool on);
+ extern "C" int sweet_spmi_panel_reset(int level);   /* 0229: pm6150l GPIO 9, 0 = reset */
++extern "C" int sweet_spmi_wled_probe(void);         /* 0252: pm6150l WLED5, full scale or 0 */
++extern "C" int sweet_spmi_wled_set(unsigned level); /* 0252: 0 = module off */
+ static bool sweet_panel_in_reset;
+ static int sweet_panel_vci = -1;
+ /* 0228: Xiaomi K6 38/0c/0a qcom,mdss-dsi-on-command (MiCode sweet-r-oss dsi-panel-k6-38-0c-0a-fhd-dsc-video.dtsi),
+@@ -599,7 +602,19 @@ AppleARMBacklight::start(IOService *provider)
+ 	const uint32_t ctrl = fDsi[DSI_REG_CTRL / 4], version = fDsi[DSI_REG_VERSION / 4];
+ 	IOLog("SWEET BL: DSI0 version=%#x ctrl=%#x dma_ctrl=%#x int=%#x\n", version, ctrl,
+ 	    fDsi[DSI_REG_DMA_CTRL / 4], fDsi[DSI_REG_INT_CTRL / 4]);
+-	if ((ctrl & 3) != 3) {
++	/*
++	 * 0252: sweetwled=1 (joyeuse FT8756 LCD): the brightness is the PM6150L WLED, not DCS 0x51 to the
++	 * panel. Levels keep the DCS range 8..2047 and are scaled to the WLED's full scale in sendLevel();
++	 * level 0 (display off, sweetpanelsleep=2) switches the WLED module off, any other level back on.
++	 */
++	int wled = 0;
++	PE_parse_boot_argn("sweetwled", &wled, sizeof(wled));
++	fWledMax = wled ? (uint32_t)sweet_spmi_wled_probe() : 0;
++	if (wled && fWledMax == 0) {
++		IOLog("SWEET BL: sweetwled=1 but the WLED is not usable; no backlight control\n");
++		return false;
++	}
++	if (fWledMax == 0 && (ctrl & 3) != 3) {
+ 		IOLog("SWEET BL: DSI0 is not enabled in video mode; no backlight control\n");
+ 		return false;
+ 	}
+@@ -612,8 +627,13 @@ AppleARMBacklight::start(IOService *provider)
+ 	setProperty("DisplayStateControlSupported", false);
+ 	publish();
+ 	registerService();
+-	IOLog("SWEET BL: AppleARMBacklight published (DCS 0x51, levels %u..%u)\n", SWEET_BL_MIN, SWEET_BL_MAX);
++	IOLog("SWEET BL: AppleARMBacklight published (%s, levels %u..%u)\n", fWledMax ? "WLED" : "DCS 0x51",
++	    SWEET_BL_MIN, SWEET_BL_MAX);
+ 	sweet_backlight = this;     /* 0200: panel sleep */
++	if (fWledMax) {
++		/* a known level, so a wake after an early display-off turns the WLED back on */
++		request((SWEET_BL_MIN + SWEET_BL_MAX) / 2, SWEET_BL_SCALE / 2);
++	}
+ 	uint32_t test = 0;
+ 	if (PE_parse_boot_argn("sweetbl", &test, sizeof(test)) && test >= SWEET_BL_MIN && test <= SWEET_BL_MAX) {
+ 		request(test, (uint32_t)(((uint64_t)(test - SWEET_BL_MIN) * SWEET_BL_SCALE) / (SWEET_BL_MAX - SWEET_BL_MIN)));
+@@ -1087,6 +1107,17 @@ AppleARMBacklight::sendShort(uint8_t cmd, bool hs)
+ int
+ AppleARMBacklight::sendLevel(uint32_t level)
+ {
++	if (fWledMax) {
++		/* 0252: 8..2047 -> 1..full scale; 0 = module off */
++		const uint32_t w = level == 0 ? 0 : (uint32_t)(((uint64_t)level * fWledMax) / SWEET_BL_MAX);
++		const int e = sweet_spmi_wled_set(level == 0 ? 0 : (w ? w : 1));
++		static unsigned wled_logs = 0;
++		if (e || wled_logs < 24) {
++			++wled_logs;
++			IOLog("SWEET BL: WLED level %u -> %u of %u: %d\n", level, w, fWledMax, e);
++		}
++		return e;
++	}
+ 	volatile uint32_t *dsi = fDsi;
+ 	const uint32_t ctrl = dsi[DSI_REG_CTRL / 4];
+ 	if ((ctrl & 3) != 3) {

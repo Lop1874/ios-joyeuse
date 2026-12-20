@@ -23,11 +23,17 @@ quiet=" sweetfb_noconsole=1"
 [[ ${JOY_VERBOSE:-0} == 1 ]] && { args+=" -v"; quiet=""; }
 args+=" rd=ufsroot0 ufsroot=ios ufsrw=1 rootrw=1"
 args+=" unentitled_ios_sim_launch=1 ignition_level=1 wdt_test=no_user_checkin wdt=-1"
-args+=" launchd_unsecure_cache=1 sweetfb_hz=30${quiet} sweettouch=0"
+args+=" launchd_unsecure_cache=1 sweetfb_hz=${JOY_FB_HZ:-60}${quiet} sweettouch=0"
 # Sweet panel code that does not fit joyeuse's FT8756 LCD (docs/JOYEUSE.md):
 # L18A is the touch IO rail here, the backlight is WLED (not DCS 0x51), and
 # TDDI touch stops while the panel sleeps.
-args+=" sweetpanelvci=0 sweetbacklight=0 sweetpanelsleep=0"
+if grep -aq "SWEET WLED" "$kernel"; then
+	# 0252: brightness through the PM6150L WLED; display off = black frame + WLED module off, panel
+	# kept awake (sweetpanelsleep=2) so touch keeps working.
+	args+=" sweetpanelvci=0 sweetbacklight=1 sweetwled=1 sweetpanelsleep=2"
+else
+	args+=" sweetpanelvci=0 sweetbacklight=0 sweetpanelsleep=0"
+fi
 # DC's GPU DCVS defaults to 800 MHz (sweet's TURBO). joyeuse's A618 (SM7125) lists 267..750 MHz
 # (kgsl gpu_available_frequencies); at 800 MHz GX measured 0 kHz and the iOS handoff failed (joy10).
 # 650 MHz is the highest level in DC's table that joyeuse supports.
