@@ -28,6 +28,10 @@ args+=" launchd_unsecure_cache=1 sweetfb_hz=30${quiet} sweettouch=0"
 # L18A is the touch IO rail here, the backlight is WLED (not DCS 0x51), and
 # TDDI touch stops while the panel sleeps.
 args+=" sweetpanelvci=0 sweetbacklight=0 sweetpanelsleep=0"
+# DC's GPU DCVS defaults to 800 MHz (sweet's TURBO). joyeuse's A618 (SM7125) lists 267..750 MHz
+# (kgsl gpu_available_frequencies); at 800 MHz GX measured 0 kHz and the iOS handoff failed (joy10).
+# 650 MHz is the highest level in DC's table that joyeuse supports.
+args+=" sweetgpukhz=650000"
 for a in "$@"; do args+=" $a"; done
 case " $args " in *" sweettouch=0 "*) ;; *) echo "refusing: sweettouch=0 missing" >&2; exit 1;; esac
 case " $args " in *" sweettouch="[!0]*) echo "refusing: sweettouch must stay 0" >&2; exit 1;; esac
