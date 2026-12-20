@@ -1,13 +1,13 @@
 --- a/bsd/conf/files
 +++ b/bsd/conf/files
-@@ -114,6 +114,7 @@
- bsd/dev/sweet_rpmh.c			standard
- bsd/dev/sweet_spmi.c			standard
- bsd/dev/sweet_charger.c		standard
+@@ -104,6 +104,7 @@
+ bsd/dev/random/randomdev.c		standard
+ 
+ bsd/dev/memdev.c			standard
 +bsd/dev/joyeuse_touch.c			standard
- bsd/dev/sweet_usb.c			standard
- bsd/dev/sweet_pmem.c			standard
- bsd/dev/redwood_sta.c		standard
+ bsd/dev/sweet_ufs.c			standard
+ bsd/dev/sweet_sample.c			standard
+ bsd/dev/sweet_keys.c			standard
 --- a/bsd/dev/sweet_ufs.c
 +++ b/bsd/dev/sweet_ufs.c
 @@ -690,6 +690,10 @@

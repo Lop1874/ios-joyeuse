@@ -30,6 +30,9 @@ on:
       keep_going:
         description: make -k (collect all compile errors in one run)
         default: "true"
+      max_patch:
+        description: "Bisect: drop DC patches 0081-0248 above this number (0249+ joyeuse patches stay; 0250 needs 0101)"
+        default: "9999"
   push:
     branches: [main]
     paths:
@@ -37,7 +40,7 @@ on:
       - ".github/workflows/xnu.yml"
 
 concurrency:
-  group: xnu-${{ github.ref }}-${{ inputs.gles_only && 'gles' || inputs.graphics_only && 'graphics' || 'kernel' }}
+  group: xnu-${{ github.ref }}-${{ inputs.gles_only && 'gles' || inputs.graphics_only && 'graphics' || 'kernel' }}-${{ inputs.max_patch || '9999' }}
   cancel-in-progress: true
 
 env:
@@ -83,6 +86,14 @@ jobs:
           git init -q dxb
           git -C dxb fetch -q --depth 1 "$DXB_REPO" "$DXB_SHA"
           git -C dxb checkout -q FETCH_HEAD
+          max=$((10#${{ inputs.max_patch || '9999' }}))
+          for f in xnu/patches/[0-9][0-9][0-9][0-9]-*; do
+            n=$((10#$(basename "$f" | cut -c1-4)))
+            if { [ $n -ge 81 ] && [ $n -le 248 ] && [ $n -gt $max ]; } || { [ $n -eq 250 ] && [ $max -lt 101 ]; }; then
+              rm "$f"
+            fi
+          done
+          ls xnu/patches | tail -3
           # 12.5-14.3 use the top-level patches dir; ours go next to blacktop's
           cp xnu/patches/*.patch xnu/patches/*.sh dxb/patches/
           # libfirehose_kernel is built arm64e-only; the SWEET kernel is plain arm64

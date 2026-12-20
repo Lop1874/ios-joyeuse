@@ -18,9 +18,12 @@ kernel=$1 name=$2; shift 2
 [[ -f dtb/joyeuse/dtb ]] || { echo "missing dtb/joyeuse/dtb" >&2; exit 1; }
 
 args="debug=0xc serial=3 cpus=${JOY_CPUS:-8} keepsyms=1 -enable_kprintf_spam -noprogress"
+# JOY_VERBOSE=1: kernel and launchd text stays on screen until iOS draws its first frame.
+quiet=" sweetfb_noconsole=1"
+[[ ${JOY_VERBOSE:-0} == 1 ]] && { args+=" -v"; quiet=""; }
 args+=" rd=ufsroot0 ufsroot=ios ufsrw=1 rootrw=1"
 args+=" unentitled_ios_sim_launch=1 ignition_level=1 wdt_test=no_user_checkin wdt=-1"
-args+=" launchd_unsecure_cache=1 sweetfb_hz=30 sweetfb_noconsole=1 sweettouch=0"
+args+=" launchd_unsecure_cache=1 sweetfb_hz=30${quiet} sweettouch=0"
 # Sweet panel code that does not fit joyeuse's FT8756 LCD (docs/JOYEUSE.md):
 # L18A is the touch IO rail here, the backlight is WLED (not DCS 0x51), and
 # TDDI touch stops while the panel sleeps.
