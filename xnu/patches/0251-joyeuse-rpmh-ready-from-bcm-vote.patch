@@ -1,0 +1,17 @@
+diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
+index 4e185a3..14b3efc 100644
+--- a/bsd/dev/sweet_rpmh.c
++++ b/bsd/dev/sweet_rpmh.c
+@@ -930,6 +930,12 @@ sweet_rpmh_bcm_vote(const char *res, uint32_t x, uint32_t y)
+ 		if (!error) {
+ 			const uint32_t offset = 0, value = 1u << 30 | 1u << 29 | x << 14 | y;
+ 			error = rh_send_cmds(res, found.addr, 3u, &offset, &value, 1, RH_TIMEOUT_US, NULL);
++			/* 0251 (joyeuse): the ARC reads only need a proven RPMH transport. On sweet the touch
++			 * rail's L11C vote proves it; joyeuse's FT8756 has no such rail vote (sweettouch=0), so
++			 * a completed memory BCM vote (MC0/SH0/ACV, sent at boot by 0169) counts as well. */
++			if (!error && memory) {
++				rh_touch_ready = true;
++			}
+ 			static unsigned bcm_logged;
+ 			if (error || ++bcm_logged <= 4) {
+ 				printf("SWEET RPMH: BCM %s addr=%#x vote %#x -> %d\n", res, found.addr, value, error);
