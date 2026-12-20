@@ -41,6 +41,13 @@ esac
 
 mkdir -p shim/out
 python3 tools/mkadt.py "shim/out/joyeuse-$name.adt" --highmem "${adtfw[@]}"
+# DC kernels (patch 0248, __ARM_AMP__ + sched_amp) need cpu0-5 typed 'E' and cpu6-7 'P'. With the
+# ADT's zero cluster-types there is no P pset and workqueue threads for user QoS never run: lsd
+# blocks in dispatch_sync while seeding and SpringBoard never draws. joyeuse is also 6x A55 + 2x A76.
+if grep -aq sched_amp "$kernel"; then
+	python3 tools/adt-set-amp.py "shim/out/joyeuse-$name.adt" "shim/out/joyeuse-$name.amp.adt"
+	mv "shim/out/joyeuse-$name.amp.adt" "shim/out/joyeuse-$name.adt"
+fi
 # Adreno 618 firmware (sweetgpu=9) from the phone's /vendor/firmware, kept out
 # of git in research/joyeuse-firmware/gpu (SHA256SUMS made at the copy).
 case " $args " in
