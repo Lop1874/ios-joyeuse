@@ -1,0 +1,100 @@
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index b4d2d60..0d33ae0 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -276,6 +276,7 @@ static int sweet_panel_sleep = -1;
+ static volatile bool sweet_panel_failed;
+ /* 0226: VCI (L18A) off while the panel sleeps: sweetpanelvci=0 keeps it on (0225 behaviour) */
+ extern "C" int sweet_rpmh_panel_vci(bool on);
++static uint32_t get32(const uint8_t *p, uint32_t off);   /* 0253: defined with the swap code */
+ extern "C" int sweet_spmi_panel_reset(int level);   /* 0229: pm6150l GPIO 9, 0 = reset */
+ extern "C" int sweet_spmi_wled_probe(void);         /* 0252: pm6150l WLED5, full scale or 0 */
+ extern "C" int sweet_spmi_wled_set(unsigned level); /* 0252: 0 = module off */
+@@ -359,6 +360,8 @@ public:
+ 	IOLock       *fLock;            /* swaps and client list */
+ 	OSArray      *fClients;
+ 	uint32_t      fSwapID;
++	uint32_t      fSwapNewest;      /* 0253: swap id of the newest SwapEnd */
++	uint32_t      fCopyDone;        /* 0253: newest swap id whose frame present() has finished reading */
+ 	bool          fConsolePaused;
+ 	uint8_t       fPending[SWEET_FB_SWAP_REC_SIZE];     /* latest swap, not yet shown */
+ 	bool          fDirty;
+@@ -1311,6 +1314,7 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 	} else if (flush) {
+ 		const uint64_t began = mach_absolute_time();
+ 		fb->present(fb->fPresentRec);
++		__atomic_store_n(&fb->fCopyDone, get32(fb->fPresentRec, 0x50), __ATOMIC_RELEASE);   /* 0253 */
+ 		uint64_t ns = 0;
+ 		absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
+ 		const uint64_t us = ns / NSEC_PER_USEC;
+@@ -1378,6 +1382,7 @@ AppleCLCD::presentThread(void *arg, wait_result_t result)
+ 		}
+ 		const uint64_t began = mach_absolute_time();
+ 		fb->present(fb->fPresentRec);
++		__atomic_store_n(&fb->fCopyDone, get32(fb->fPresentRec, 0x50), __ATOMIC_RELEASE);   /* 0253 */
+ 		uint64_t ns = 0;
+ 		absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
+ 		const uint64_t us = ns / NSEC_PER_USEC;
+@@ -1435,6 +1440,7 @@ AppleCLCD::swap(const uint8_t *rec)
+ 	IOLockLock(fLock);
+ 	memcpy(fPending, rec, SWEET_FB_SWAP_REC_SIZE);
+ 	fPendingFence = fence;
++	__atomic_store_n(&fSwapNewest, get32(rec, 0x50), __ATOMIC_RELEASE);   /* 0253 */
+ 	fDirty = true;
+ 	IOLockUnlock(fLock);
+ 	__atomic_add_fetch(&fStatsSwaps, 1, __ATOMIC_RELAXED);
+@@ -2600,6 +2606,54 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 		}
+ 		break;
+ 	case kSweetFBSwapWait:
++		/*
++		 * 0253 (port of ios-sweet 12377 patch 2011): SwapWait was answered at once, so CoreAnimation
++		 * (IOMFBDisplay::can_update_: 0 = that swap's surface is free) rendered its next frames into a surface
++		 * whose frame the present path had not copied yet: half-drawn frames in GPU-tile blocks and old/new
++		 * frames alternating (joyeuse videos). Now swap N is complete once present() has read a frame at least
++		 * as new as N (frames are shown in order; a dropped frame is free once a newer one was copied).
++		 * kIOReturnBusy after 1.5 present periods: CA polls again. sweetfb_copysync=0 answers at once again.
++		 */
++		if (args->scalarInputCount >= 1) {
++			static int copysync = -1;
++			if (copysync < 0) {
++				int v = 1;
++				PE_parse_boot_argn("sweetfb_copysync", &v, sizeof(v));
++				copysync = v != 0;
++				IOLog("SWEET FB: swap completion %s (sweetfb_copysync)\n", copysync ? "after the copy" : "immediate");
++			}
++			const uint32_t id = (uint32_t)args->scalarInput[0];
++			if (!copysync || fFB->fPowerOff || id == 0 ||
++			    (int32_t)(id - __atomic_load_n(&fFB->fSwapNewest, __ATOMIC_ACQUIRE)) > 0) {
++				break;
++			}
++			static uint64_t waits, waited_us, timeouts;
++			const uint64_t t0 = mach_absolute_time();
++			uint64_t limit;
++			nanoseconds_to_absolutetime((uint64_t)NSEC_PER_SEC * 3 / 2 / (fFB->fPresentHz ? fFB->fPresentHz : 60), &limit);
++			for (;;) {
++				if ((int32_t)(__atomic_load_n(&fFB->fCopyDone, __ATOMIC_ACQUIRE) - id) >= 0) {
++					break;
++				}
++				if (fFB->fPowerOff || mach_absolute_time() - t0 > limit) {
++					ret = fFB->fPowerOff ? kIOReturnSuccess : kIOReturnBusy;
++					if (!fFB->fPowerOff) {
++						__atomic_add_fetch(&timeouts, 1, __ATOMIC_RELAXED);
++					}
++					break;
++				}
++				delay_for_interval(250, NSEC_PER_USEC);
++			}
++			uint64_t ns;
++			absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
++			__atomic_add_fetch(&waited_us, ns / NSEC_PER_USEC, __ATOMIC_RELAXED);
++			const uint64_t n = __atomic_add_fetch(&waits, 1, __ATOMIC_RELAXED);
++			if (n % 2000 == 0) {
++				IOLog("SWEET FB: swap waits %llu avg_us %llu busy %llu\n", n,
++				    __atomic_load_n(&waited_us, __ATOMIC_RELAXED) / n, __atomic_load_n(&timeouts, __ATOMIC_RELAXED));
++			}
++		}
++		break;
+ 	default:
+ 		break;
+ 	}
